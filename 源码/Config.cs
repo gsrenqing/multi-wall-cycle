@@ -30,6 +30,19 @@ namespace MultiWallCycle
         /// </summary>
         public bool FollowMain { get; set; }
         /// <summary>
+        /// v2.5（测试版特性）：色调尽量与主屏幕保持协调。
+        /// 勾选后，本屏每次换图不再严格取"下一张"，而是在接下来 16 张候选里挑一张
+        /// 亮度/主色相最接近主屏当前壁纸的；窗口里没有够接近的（距离 > 阈值）就按原顺序换。
+        /// 同时本屏「更换间隔」强制与主屏一致（界面数值框锁灰，原值存 IntervalBackup，取消时还原）。
+        /// 仅对显示器 2 及以后有效；「跟随主显示器」优先（勾了它，色调协调无意义，自动忽略）。
+        /// </summary>
+        public bool FollowTone { get; set; }
+        /// <summary>
+        /// v2.5：勾选「色调尽量与主屏协调」期间被冻结的本屏原「更换间隔」（分钟），
+        /// 取消勾选时用它还原；0 = 没有冻结值（按当前间隔走）。
+        /// </summary>
+        public int IntervalBackup { get; set; }
+        /// <summary>
         /// v2.2：顺序轮换进度（"修改时间最旧/最新两头交叉"序列中的位置，-1 = 还没开始）。
         /// 每次成功换图后写回，退出/关机时再写一次，保证重启后接着上次的位置轮换，不回到第 1 张。
         /// </summary>
@@ -46,6 +59,8 @@ namespace MultiWallCycle
             UseBing = false;
             ShowCaption = false;
             FollowMain = false;
+            FollowTone = false;
+            IntervalBackup = 0;
             SeqPos = -1;
         }
     }

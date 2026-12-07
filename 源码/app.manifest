@@ -10,7 +10,7 @@
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
-      version="2.3.0.0"
+      version="2.5.0.0"
       processorArchitecture="msil"
       name="MultiWallCycle"
       type="win32" />

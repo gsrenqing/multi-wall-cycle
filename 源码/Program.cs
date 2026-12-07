@@ -49,6 +49,33 @@ namespace MultiWallCycle
         }
 
 #if TRACE_LOG
+#if TRACE_LOG
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, int nFlags);
+
+        /// <summary>自检用：把窗口按完整尺寸画到位图并落盘（GetWindowRect + PrintWindow(2)，不受遮挡影响）。</summary>
+        private static void SnapWindow(System.Windows.Forms.Form f, string path)
+        {
+            try
+            {
+                int w = f.Width;
+                int h = f.Height;
+                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(w, h,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        IntPtr hdc = g.GetHdc();
+                        PrintWindow(f.Handle, hdc, 2);
+                        g.ReleaseHdc(hdc);
+                    }
+                    bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+            catch { }
+        }
+#endif
+
         /// <summary>递归输出控件树（含越界判定），供 -uigeom 几何自检使用。</summary>
         private static void DumpTree(System.Text.StringBuilder sb, System.Windows.Forms.Control parent, string indent, int clientW)
         {
@@ -59,6 +86,7 @@ namespace MultiWallCycle
                 sb.AppendLine(indent + c.GetType().Name + " \""
                     + (c.Text ?? string.Empty).Replace("\r", " ").Replace("\n", " ")
                     + "\" " + c.Left + "," + c.Top + " " + c.Width + "x" + c.Height
+                    + (c.Enabled ? "" : "  [禁用]")
                     + (over ? "  <<越界>>" : ""));
                 if (c.Controls.Count > 0) { DumpTree(sb, c, indent + "  ", clientW); }
             }
@@ -89,6 +117,11 @@ namespace MultiWallCycle
             {
                 if (string.Equals(args[i], "-min", StringComparison.OrdinalIgnoreCase)) { startMinimized = true; }
             }
+
+#if TRACE_LOG
+            // 测试版：把本 exe 用的色调权重写进日志，便于两份测试版的结果对照
+            try { Log.Info("色调匹配权重：" + ColorTone.ProfileName); } catch { }
+#endif
 
 #if TRACE_LOG
             // 仅测试版：界面几何自检钩子。**必须放在单实例检查之前**——
@@ -200,6 +233,7 @@ namespace MultiWallCycle
                             DumpTree(sb, f, "  ", f.ClientSize.Width);
                             System.IO.File.WriteAllText(
                                 System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mw_uigeom.txt"), sb.ToString());
+                            SnapWindow(f, System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mw_uigeom.png"));
                         }
                         catch { }
                         try { f.Close(); } catch { }

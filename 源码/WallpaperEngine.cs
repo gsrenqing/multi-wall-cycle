@@ -22,8 +22,15 @@ namespace MultiWallCycle
         public bool UseBing;  // v1.1.2：使用必应每日壁纸来源
         public bool ShowCaption;  // v1.1.2：Bing 描述文字叠加显示
         public bool FollowMain;   // v2.0：跟随主显示器（设置与主屏一致，随主屏同图更换）
+        public bool FollowTone;   // v2.5：色调尽量与主屏幕协调（在窗口内挑亮度/主色相接近的图）
+        /// <summary>v2.5：该屏"上一次换图"的时刻。之后新增/修改的图片视为新图，下一轮优先参与匹配。</summary>
+        public DateTime ToneNewSinceUtc = DateTime.UtcNow;
+        /// <summary>v2.5：勾选色调协调期间被"冻结"的本屏原间隔，取消勾选时还原。</summary>
+        public int IntervalBackup;
         public DateTime NextSwitchUtc;
         public int LastIndex = -1;
+        /// <summary>v2.5 测试版3：上一次色调匹配是否挑的是"黑白/灰调"图（连续两次要收紧一档）。</summary>
+        public bool LastPickWasGray;
         /// <summary>v2.2：顺序轮换进度（"最旧/最新两头交叉"序列下标；-1 = 从未换过）。</summary>
         public int SeqPos = -1;
         /// <summary>v2.2：上一次实际应用的源图（随机模式用来避免连续重复；文件增删时也更稳）。</summary>
@@ -116,6 +123,47 @@ namespace MultiWallCycle
         /// <summary>目标屏像素宽/高（文字 80px 限位换算用）。</summary>
         private static int RtW(MonitorRuntime rt) { return rt.Rect.Right - rt.Rect.Left; }
         private static int RtH(MonitorRuntime rt) { return rt.Rect.Bottom - rt.Rect.Top; }
+
+        /// <summary>
+        /// v2.5 正式版 BUG①：重新枚举一次，把所有屏的 Rect 就地校准（不重建运行时、不动调度）。
+        /// 现象：进低分辨率全屏游戏再退出后，文字描述变得极大且怎么换图都不恢复。
+        /// 根因：字号按 imgW/screenW 换算，而 screenW 取自缓存的 Rect；分辨率切换时
+        /// 系统对 DPI 虚拟化进程报的尺寸会先变成 1280×720 这类小值（本机 175% 缩放 → 731×411），
+        /// 若此刻的 Rect 更新被重建冷却吞掉，Rect 就永久停在低分辨率值（4K 图 3840/731 ≈ 5.2 倍）。
+        /// 这里枚举一次（几毫秒），尺寸不符就覆盖。换图前、检测到布局变化时都会调用。
+        /// </summary>
+        private void SyncAllRects()
+        {
+            try
+            {
+                List<string> paths;
+                List<RECT> rects;
+                List<string> models;
+                if (!EnumerateRaw(out paths, out rects, out models)) { return; }
+                for (int i = 0; i < _monitors.Count; i++)
+                {
+                    MonitorRuntime rt = _monitors[i];
+                    for (int j = 0; j < paths.Count && j < rects.Count; j++)
+                    {
+                        if (paths[j] != rt.DevicePath) { continue; }
+                        int w = rects[j].Right - rects[j].Left;
+                        int h = rects[j].Bottom - rects[j].Top;
+                        if (w <= 0 || h <= 0) { break; }
+                        if (w != RtW(rt) || h != RtH(rt))
+                        {
+                            Log.Info("显示器 " + (i + 1) + " 尺寸已刷新：" + RtW(rt) + "x" + RtH(rt)
+                                + " → " + w + "x" + h + "（文字描述按新尺寸重算）");
+                            rt.Rect = rects[j];
+                        }
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("刷新显示器尺寸失败: " + ex.Message);
+            }
+        }
 
         /// <summary>
         /// 释放并重建 IDesktopWallpaper COM 对象（v1.1.2 第三轮：显示器拔插后 COM 的 RPC 通道
@@ -587,6 +635,10 @@ namespace MultiWallCycle
             if (sig != _signature)
             {
                 _signature = sig;
+                // v2.5 BUG①：签名一变先把各屏尺寸就地校准。
+                // 关键：即便随后 RebuildMonitors 因冷却被跳过，Rect 也已经是新的，
+                // 不会再出现"签名已更新、Rect 还是低分辨率"从而永久不恢复的僵死状态。
+                SyncAllRects();
                 return true;
             }
             return false;
@@ -674,6 +726,8 @@ namespace MultiWallCycle
                 rt.UseBing = mc.UseBing;
                 rt.ShowCaption = mc.ShowCaption;
                 rt.FollowMain = mc.FollowMain;
+                rt.FollowTone = mc.FollowTone;   // v2.5
+                rt.IntervalBackup = mc.IntervalBackup;   // v2.5：色调协调期间冻结的本屏原间隔
                 rt.SeqPos = mc.SeqPos;   // v2.2：恢复上次保存的顺序轮换进度
 
                 // v2.0：跟随主显示器 —— 壁纸来源、间隔、模式、适配、必应、文字全部继承主显示器（显示器 1）。
@@ -688,6 +742,18 @@ namespace MultiWallCycle
                     rt.Fit = main.Fit;
                     rt.UseBing = main.UseBing;
                     rt.ShowCaption = main.ShowCaption;
+                    // v2.5：跟随主屏时"色调协调"没有意义（本来就是同一张图），清掉避免语义打架
+                    rt.FollowTone = false;
+                }
+
+                // v2.5：勾选"色调尽量与主屏协调"后，本屏间隔强制与主屏一致（界面上数值框同时锁灰）。
+                // 放在 FollowMain 之后：跟随主屏已经继承过间隔，这一步只处理"仅色调协调"的情况。
+                if (i > 0 && rt.FollowTone && _monitors.Count > 0)
+                {
+                    // 先把本屏自己的原间隔记下来（此时 rt.IntervalMinutes 还是配置文件里用户设的值），
+                    // 再强制成主屏值；否则备份拿到的会是已被覆盖的 5，取消勾选就还原不回 6。
+                    if (rt.IntervalBackup <= 0) { rt.IntervalBackup = rt.IntervalMinutes; }
+                    rt.IntervalMinutes = _monitors[0].IntervalMinutes;
                 }
 
                 // v1.1.2：仅勾选 Bing 且无本地文件夹 → 间隔强制 24 小时（每天一张）
@@ -701,6 +767,9 @@ namespace MultiWallCycle
                     rt.SeqPos = old[paths[i]].SeqPos;          // v2.2：运行时进度比磁盘新，优先用运行时
                     rt.LastFile = old[paths[i]].LastFile;
                     rt.BingPos = old[paths[i]].BingPos;
+                    // v2.5：新图基准与"冻结的原间隔"跟着运行时走（运行时比磁盘新）
+                    rt.ToneNewSinceUtc = old[paths[i]].ToneNewSinceUtc;
+                    if (old[paths[i]].IntervalBackup > 0) { rt.IntervalBackup = old[paths[i]].IntervalBackup; }
                 }
                 else
                 {
@@ -712,6 +781,30 @@ namespace MultiWallCycle
             _signature = ComputeSignature();
             if (cfg.Caption != null) { CaptionStyle = cfg.Caption; }   // v1.1.2：样式随配置同步
             Log.Info("显示器枚举完成，共 " + _monitors.Count + " 个屏幕");
+            // v2.5 BUG①：把每屏的枚举尺寸写进日志。文字描述字号＝图宽/屏宽，
+            // 排查"文字变大/变小"时第一眼要看这里（进程未声明 DPI 感知，数值是虚拟化后的逻辑像素）。
+            for (int k = 0; k < _monitors.Count; k++)
+            {
+                Log.Info("显示器 " + (k + 1) + " 尺寸 " + RtW(_monitors[k]) + "x" + RtH(_monitors[k])
+                    + " 位置 " + _monitors[k].Rect.Left + "," + _monitors[k].Rect.Top);
+            }
+            // v2.5：后台预热色调索引（只分析一次，之后走缓存；低优先级线程，不阻塞界面）
+            try
+            {
+                List<string> toneFolders = new List<string>();
+                foreach (MonitorRuntime rt0 in _monitors)
+                {
+                    if (!string.IsNullOrEmpty(rt0.Folder) && !toneFolders.Contains(rt0.Folder))
+                    {
+                        toneFolders.Add(rt0.Folder);
+                    }
+                }
+                ColorTone.WarmAsync(toneFolders);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("色调索引预热启动失败（不影响轮换）: " + ex.Message);
+            }
         }
 
         /// <summary>每秒调用：检查各屏是否到点，到点则更换；并执行每日一次的 Bing 图入库检查。</summary>
@@ -767,6 +860,9 @@ namespace MultiWallCycle
 
         private void SwitchOne(int index, MonitorRuntime rt)
         {
+            // v2.5 BUG①：换图（尤其是画文字）之前先校准本屏尺寸——
+            // 分辨率来回切（全屏游戏）后缓存的 Rect 可能还是低分辨率值，会把字号放大数倍。
+            SyncAllRects();
             // v1.1.3：删除原 `if (_dw == null) return;`。
             // 该判空在 v1.1.2 中的后果：只要 COM 初始化失败过一次（_dw 为 null），
             // 即使辅助进程完全可用，换壁纸也彻底静默失效，且 return 前不刷新 NextSwitchUtc
@@ -792,16 +888,128 @@ namespace MultiWallCycle
             // 随机模式仍随机，但改为避开"上一张实际应用的源图"（文件增删时比按下标更稳）。
             string src;
             int seqPos = -1;
+            List<string> order = null;
             if (rt.Mode == 1)
             {
                 src = PickRandom(rt, files);
             }
             else
             {
-                List<string> order = BuildRotationOrder(files);
+                order = BuildRotationOrder(files);
                 seqPos = (rt.SeqPos + 1) % order.Count;
                 if (seqPos < 0) { seqPos = 0; }
                 src = order[seqPos];
+            }
+
+            // v2.5（测试版）：色调尽量与主屏幕协调。
+            // 只在"接下来 WindowSize 张"的窗口里挑，不全局贪心——否则顺序轮换会退化成永远那几张。
+            // 窗口里最好的一张也超阈值 → 老实按原顺序换（兜底，不硬凑）。
+            if (index > 0 && rt.FollowTone && _monitors.Count > 0)
+            {
+                string mainFile = _monitors[0].LastFile;
+                if (string.IsNullOrEmpty(mainFile) || !File.Exists(mainFile))
+                {
+                    Log.Info("显示器 " + (index + 1) + " 勾选了色调协调，但主屏还没有已应用的壁纸，本次按原顺序");
+                }
+                else
+                {
+                    ColorTone.Tone refTone = ColorTone.Signature(mainFile);
+                    List<string> window = new List<string>();
+                    int basePos = 0;
+                    int win = Math.Min(ColorTone.WindowSize, Math.Max(1, rt.Mode == 1 ? files.Count : order.Count));
+                    if (rt.Mode == 1)
+                    {
+                        basePos = _rnd.Next(files.Count);
+                        for (int k = 0; k < win; k++) { window.Add(files[(basePos + k) % files.Count]); }
+                    }
+                    else
+                    {
+                        basePos = seqPos;
+                        for (int k = 0; k < win; k++) { window.Add(order[(seqPos + k) % order.Count]); }
+                    }
+
+                    bool chosen = false;
+                    double score = 1.0;
+                    List<string> trace = new List<string>();
+
+                    // ④ 新增图片优先：上一次换图之后才出现/被改动的图，先单独给一次机会
+                    //    （阈值放宽到 2 倍，避免"新图配色差一点就永远轮不到"）。仍不合适则回到常规窗口。
+                    List<string> fresh = new List<string>();
+                    for (int k = 0; k < window.Count; k++)
+                    {
+                        try
+                        {
+                            if (File.GetLastWriteTimeUtc(window[k]) > rt.ToneNewSinceUtc) { fresh.Add(window[k]); }
+                        }
+                        catch { }
+                    }
+                    if (fresh.Count > 0)
+                    {
+                        int fo = ColorTone.PickSubset(fresh, refTone, mainFile, out score, out trace);
+                        if (fo >= 0 && score <= ColorTone.NewAcceptThreshold)
+                        {
+                            src = fresh[fo];
+                            chosen = true;
+                            if (rt.Mode == 0)
+                            {
+                                int at = order.IndexOf(src);
+                                if (at >= 0) { seqPos = at; }
+                            }
+                            Log.Info("显示器 " + (index + 1) + " 色调协调（新增图片优先）：新图 " + fresh.Count
+                                + " 张，选中 " + Path.GetFileName(src) + "（距离 " + score.ToString("F2")
+                                + " ≤ 放宽阈值 " + ColorTone.NewAcceptThreshold.ToString("F2") + "）｜候选 "
+                                + string.Join(" ", trace.ToArray()));
+                        }
+                    }
+
+                    // 常规窗口挑选（⑤ 同时剔除主屏当前正在显示的那张，避免两屏同图）
+                    if (!chosen)
+                    {
+                        ColorTone.ToneMatchKind kind = ColorTone.ToneMatchKind.None;
+                        int off = ColorTone.PickWindow(window, refTone, mainFile,
+                            rt.Mode == 1 ? rt.LastFile : null, rt.LastPickWasGray, out score, out kind, out trace);
+                        if (off >= 0)
+                        {
+                            src = window[off];
+                            if (rt.Mode == 0)
+                            {
+                                // 进度跳到选中那张之后：被跳过的几张这一轮不显示，下一轮仍会轮到
+                                seqPos = (basePos + off) % order.Count;
+                            }
+                            rt.LastPickWasGray = (kind == ColorTone.ToneMatchKind.GrayPreferred
+                                || kind == ColorTone.ToneMatchKind.GrayFallback);
+                            string tag;
+                            if (kind == ColorTone.ToneMatchKind.GrayPreferred)
+                            {
+                                tag = "色调协调（黑白/灰调优先）：窗口 " + win + " 张，选中第 " + (off + 1)
+                                    + " 张 " + Path.GetFileName(src) + "（亮度差 " + score.ToString("F2")
+                                    + " ≤ " + ColorTone.GrayAcceptDl.ToString("F2") + "）｜候选 ";
+                            }
+                            else if (kind == ColorTone.ToneMatchKind.GrayFallback)
+                            {
+                                tag = "色调协调（匹配不上，改给黑白/灰调）：窗口 " + win + " 张，选中第 " + (off + 1)
+                                    + " 张 " + Path.GetFileName(src) + "（亮度差 " + score.ToString("F2")
+                                    + " ≤ " + ColorTone.GrayFallbackDl.ToString("F2") + "）｜候选 ";
+                            }
+                            else
+                            {
+                                tag = "色调协调：窗口 " + win + " 张，选中第 " + (off + 1)
+                                    + " 张 " + Path.GetFileName(src) + "（距离 " + score.ToString("F2") + "）｜候选 ";
+                            }
+                            Log.Info("显示器 " + (index + 1) + " " + tag + string.Join(" ", trace.ToArray()));
+                        }
+                        else
+                        {
+                            rt.LastPickWasGray = false;
+                            Log.Info("显示器 " + (index + 1) + " 色调协调：窗口 " + win + " 张内没有够接近的（最佳距离 "
+                                + score.ToString("F2") + " > 阈值 " + ColorTone.AcceptThreshold.ToString("F2")
+                                + "，也没有亮度合适的黑白/灰调图），按原顺序：" + Path.GetFileName(src));
+                        }
+                    }
+
+                    // 下一次换图起，"新图"从这一刻重新算
+                    rt.ToneNewSinceUtc = DateTime.UtcNow;
+                }
             }
 
             string final = ApplyFit(rt, src, index);
@@ -846,6 +1054,7 @@ namespace MultiWallCycle
                         PersistProgress();
                     }
                     rt.NextSwitchUtc = DateTime.UtcNow.AddMinutes(rt.IntervalMinutes);
+                    rt.ToneNewSinceUtc = DateTime.UtcNow;   // v2.5：本屏"新图"基准随成功换图推进
                     Log.Info("显示器 " + (index + 1) + " 已更换壁纸: " + Path.GetFileName(src)
                         + (caption.Length > 0 ? " [带文字描述]" : ""));
                     // v2.0：主显示器换图后，所有"跟随主显示器"的屏用同一张源图同步更换

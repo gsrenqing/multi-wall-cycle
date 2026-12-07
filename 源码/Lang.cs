@@ -109,6 +109,9 @@ namespace MultiWallCycle
             { "btn.save", new[] { "保存并应用", "Save && Apply" } },
             { "btn.applynow", new[] { "立即全部更换", "Change All Now" } },
             { "btn.uninstall", new[] { "卸载", "Uninstall" } },
+            // v2.5 正式版：卸载旁边新增「检查更新」
+            { "btn.update", new[] { "检查更新", "Check updates" } },
+            { "btn.updating", new[] { "检查中…", "Checking…" } },
             { "btn.lang", new[] { "English", "中文" } },   // 中文界面显示 English，英文界面显示 中文
 
             // ---- 托盘 ----
@@ -142,6 +145,20 @@ namespace MultiWallCycle
             { "card.fit.crop", new[] { "裁剪填充", "Fill (crop)" } },
             { "card.enable", new[] { "启用此屏", "Enable this screen" } },
             { "card.follow", new[] { "跟随主显示器", "Follow main monitor" } },
+            // v2.5（测试版特性）：副屏色调尽量与主屏协调
+            { "card.tone", new[] { "色调尽量与主屏协调", "Match main tone" } },
+            { "card.tone.tip", new[] { "勾选后，本屏每次换图会在接下来的 16 张里挑亮度/主色相最接近主屏当前壁纸的一张；没有够接近的就按原顺序换。更换间隔自动与主屏保持一致。", "When on, this screen picks the closest match to the main screen's current wallpaper (brightness + dominant hue) among the next 16 images; if nothing is close enough it just takes the next one. The interval follows the main screen." } },
+            // v2.5 正式版 ②：首次勾选时弹出的说明（正文＝悬停提示 + 一句"测试功能"提醒）
+            { "msg.tone.notice", new[]
+                {
+                    "此为测试功能：勾选后，本屏每次换图会在接下来的 16 张里挑亮度/主色相最接近主屏当前壁纸的一张；"
+                    + "没有足够接近的，会优先安排黑白或色彩偏低的灰调图片，避免主副屏亮暗打架。"
+                    + "更换间隔将自动与主屏保持一致，取消勾选即恢复单独设定。",
+                    "Test feature: when on, this screen picks the image whose brightness and dominant hue are closest to "
+                    + "the main screen's current wallpaper among the next 16; if nothing is close enough it prefers "
+                    + "black-and-white or low-saturation images so the two screens don't clash. The interval follows the "
+                    + "main screen; untick to set it separately again."
+                } },
             { "card.now", new[] { "立即更换", "Change now" } },
             { "card.bing", new[] { "必应每日壁纸", "Bing daily wallpaper" } },
             { "card.caption.on", new[] { "文字描述：开", "Caption: on" } },
@@ -178,6 +195,15 @@ namespace MultiWallCycle
                     "Cleanup is done, but the executable could not be moved to the Recycle Bin. Please delete it manually:\n{0}"
                 } },
 
+            // ---- 检查更新（v2.5 正式版）----
+            { "upd.title", new[] { "检查更新", "Check for updates" } },
+            { "upd.none", new[] { "已是最新版（v{0}）。", "You are on the latest version (v{0})." } },
+            { "upd.foundtitle", new[] { "发现新版本", "Update available" } },
+            { "upd.found", new[] { "发现新版 v{0}，是否更新？\r\n\r\n当前版本 v{1}", "New version v{0} is available. Update now?\r\n\r\nCurrent version: v{1}" } },
+            { "upd.dlfail", new[] { "下载失败：{0}\r\n\r\n本次不会改动现有程序，可稍后重试。", "Download failed: {0}\r\n\r\nYour current program is untouched; please try again later." } },
+            { "upd.replacefail", new[] { "无法启动替换脚本：{0}", "Cannot start the updater: {0}" } },
+            { "upd.restart", new[] { "升级文件已就绪，程序将退出并在几秒后以新版自动启动。", "The update is ready. The program will close and restart itself as the new version in a few seconds." } },
+
             // ---- 关于 ----
             { "about.title", new[] { "关于 多屏幻灯壁纸", "About MultiWallCycle" } },
             // 关于弹窗按界面语言只显示一种文字（不再中英同窗，避免低分辨率屏一屏放不下）：
@@ -190,7 +216,7 @@ namespace MultiWallCycle
                     + "程序免费非商用，作者不对其使用中的任何问题负责。\n"
                     + "删除程序，请点左下角“卸载”按钮，\n"
                     + "以彻底清除全部系统残留。\n\n"
-                    + "2026年秋·四川省甘孜藏族自治州·版本：2.4",
+                    + "2026年秋·四川省甘孜藏族自治州·版本：2.5",
                     "MultiWallCycle (多屏幻灯壁纸) is a free, open-source program\n"
                     + "written by ༺格桑仁青༻ & Old Newbie with the help of Doubao\n"
                     + "and CodeBuddy. It gives every monitor its own wallpaper and\n"
@@ -199,7 +225,7 @@ namespace MultiWallCycle
                     + "problem arising from its use. To remove it, click the\n"
                     + "\"Uninstall\" button at the bottom-left corner to wipe every\n"
                     + "trace it left on the system.\n\n"
-                    + "Autumn 2026 · Garzê Tibetan Autonomous Prefecture, Sichuan, China · Version 2.4"
+                    + "Autumn 2026 · Garzê Tibetan Autonomous Prefecture, Sichuan, China · Version 2.5"
                 } },
 
             // ---- 文字描述设置窗 ----

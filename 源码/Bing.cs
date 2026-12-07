@@ -711,6 +711,12 @@ namespace MultiWallCycle
             {
                 using (Bitmap bmp = new Bitmap(inputPath))
                 {
+                    // v2.5 正式版 BUG①：图片自带的 DPI 元数据会把"磅"悄悄放大。
+                    // 必应原图的 JFIF 里常写 168 / 300 DPI，而 Font 的默认单位是"磅"，
+                    // GDI+ 画字时按 bmp.DpiY 换算像素：168/96 = 1.75 倍，300/96 = 3.1 倍。
+                    // 一旦再碰上分辨率切换后缓存了错的屏宽（见下一段），两者相乘就是"巨字"。
+                    // 这里把位图逻辑分辨率钉死 96 DPI，字号改按像素计 —— 从此字号只由"图宽/屏宽"决定。
+                    try { bmp.SetResolution(96f, 96f); } catch { }
                     using (Graphics g = Graphics.FromImage(bmp))
                     {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -735,8 +741,23 @@ namespace MultiWallCycle
                         if (style != null && style.Style == 1) { fs = FontStyle.Bold; }
                         else if (style != null && style.Style == 2) { fs = FontStyle.Italic; }
                         float baseSize = (style != null && style.FontSize >= 8) ? style.FontSize : 18f;
-                        float fontSize = baseSize * uiScale;
-                        using (Font font = MakeFont(style != null ? style.FontFamily : string.Empty, fontSize, fs))
+                        // 磅 → 像素：Font 的默认单位是"磅"，乘 96/72 之后字号才是像素数，
+                        // 观感与 v2.4 及以前保持一致（18 磅在 96 DPI 下即 24 像素）。
+                        float fontSize = baseSize * (96f / 72f) * uiScale;
+
+                        // 距屏幕边缘 ≥80 物理像素的限位：按 原图/屏幕 缩放比换算成原图像素。
+                        // v2.5：整段挪到字体创建之前 —— 兜底夹取需要先知道可用宽度 maxW。
+                        float scaleX = (screenW > 0 && imgW > 0) ? imgW / (float)screenW : 1f;
+                        float scaleY = (screenH > 0 && imgH > 0) ? imgH / (float)screenH : 1f;
+                        float edgeX = 80f * scaleX;
+                        float edgeY = 80f * scaleY;
+                        if (edgeX > imgW / 2f) { edgeX = imgW / 2f; }
+                        if (edgeY > imgH / 2f) { edgeY = imgH / 2f; }
+                        float maxW = Math.Max(80f, imgW - 2f * edgeX);
+                        if (maxW < imgW * 0.2f) { maxW = imgW * 0.9f; }   // 极端比例（超宽/超窄）保护
+
+                        Font font = MakeFont(style != null ? style.FontFamily : string.Empty, fontSize, fs);
+                        try
                         {
                             using (StringFormat sf = new StringFormat())
                             {
@@ -745,15 +766,18 @@ namespace MultiWallCycle
                                 sf.Trimming = StringTrimming.None;
                                 sf.FormatFlags = StringFormatFlags.NoClip;
 
-                                // 距屏幕边缘 ≥80 物理像素的限位：按 原图/屏幕 缩放比换算成原图像素
-                                float scaleX = (screenW > 0 && imgW > 0) ? imgW / (float)screenW : 1f;
-                                float scaleY = (screenH > 0 && imgH > 0) ? imgH / (float)screenH : 1f;
-                                float edgeX = 80f * scaleX;
-                                float edgeY = 80f * scaleY;
-                                if (edgeX > imgW / 2f) { edgeX = imgW / 2f; }
-                                if (edgeY > imgH / 2f) { edgeY = imgH / 2f; }
-                                float maxW = Math.Max(80f, imgW - 2f * edgeX);
                                 SizeF sz = g.MeasureString(caption, font, new SizeF(maxW, 9999f), sf);
+                                // v2.5 BUG① 兜底夹取：屏宽若仍是错值（分辨率刚切回来、枚举还没跟上），
+                                // 文字高度最多占图高的 25%——宁可缩小也绝不出"巨字"。正常一行约占 2%~6%。
+                                for (int guard = 0; guard < 3 && sz.Height > imgH * 0.25f; guard++)
+                                {
+                                    fontSize *= (imgH * 0.25f / sz.Height) * 0.9f;
+                                    font.Dispose();
+                                    font = MakeFont(style != null ? style.FontFamily : string.Empty, fontSize, fs);
+                                    sz = g.MeasureString(caption, font, new SizeF(maxW, 9999f), sf);
+                                    Log.Warn("文字描述尺寸异常（" + sz.Height.ToString("F0")
+                                        + "px 超过图高 25%），已缩小字号重排：第 " + (guard + 1) + " 次");
+                                }
                                 float boxW = Math.Min(sz.Width, maxW);
                                 float boxH = sz.Height;
 
@@ -805,6 +829,7 @@ namespace MultiWallCycle
                                 }
                             }
                         }
+                        finally { font.Dispose(); }
                     }
                     string outPath = Path.Combine(tempDir,
                         "screen" + (index + 1) + "_cap_" + DateTime.Now.ToString("yyyyMMddHHmmssfff") + ".jpg");
@@ -864,21 +889,29 @@ namespace MultiWallCycle
             catch { return true; }
         }
 
-        /// <summary>构造字体；字体族不存在时回退微软雅黑，再不行回退系统默认无衬线。</summary>
-        private static Font MakeFont(string family, float size, FontStyle style)        {
+        /// <summary>
+        /// 构造字体；字体族不存在时回退微软雅黑，再不行回退系统默认无衬线。
+        /// v2.5：字号一律按【像素】(GraphicsUnit.Pixel) 计 —— 磅会随图片 DPI 元数据和系统 DPI 变化，
+        /// 把字号写成磅正是"文字描述变得巨大"的根源之一，这里彻底掐掉这个变量。
+        /// </summary>
+        private static Font MakeFont(string family, float size, FontStyle style)
+        {
             try
             {
                 if (!string.IsNullOrEmpty(family))
                 {
                     using (FontFamily ff = new FontFamily(family))
                     {
-                        if (ff.IsStyleAvailable(style)) { return new Font(ff, size, style); }
+                        if (ff.IsStyleAvailable(style))
+                        {
+                            return new Font(ff, size, style, GraphicsUnit.Pixel);
+                        }
                     }
                 }
             }
             catch { }
-            try { return new Font("Microsoft YaHei UI", size, style); }
-            catch { return new Font(FontFamily.GenericSansSerif, size, style); }
+            try { return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Pixel); }
+            catch { return new Font(FontFamily.GenericSansSerif, size, style, GraphicsUnit.Pixel); }
         }
 
         /// <summary>解析 "#RRGGBB" 颜色；alpha 为固定透明度（阴影 160 / 正文 255）。失败回退白/黑。</summary>

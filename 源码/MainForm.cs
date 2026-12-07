@@ -17,6 +17,7 @@ namespace MultiWallCycle
         private readonly AppConfig _cfg;
         private readonly WallpaperEngine _engine;
         private readonly List<MonitorCard> _cards = new List<MonitorCard>();
+        private ToolTip _tip;   // v2.5：卡片上的悬停提示（全局一个，避免每张卡片各建一个隐藏窗口）
 
         private FlowLayoutPanel _flow;
         private Label _lblStatus;
@@ -24,6 +25,8 @@ namespace MultiWallCycle
         private Button _btnSave;
         private Button _btnApplyNow;
         private Button _btnUninstall;
+        private Button _btnUpdate;      // v2.5：检查更新
+        private Label _lblVersion;      // v2.5：按钮旁显示当前版本
         private Button _btnLang;
         private NotifyIcon _tray;
         private ContextMenuStrip _trayMenu;
@@ -170,10 +173,29 @@ namespace MultiWallCycle
             _btnUninstall.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             _btnUninstall.Click += delegate { Uninstall(); };
 
+            // v2.5 正式版 ③：卸载右侧「检查更新」+ 当前版本号，同一行、同字号（都比主按钮小一档）
+            _btnUpdate = new Button();
+            _btnUpdate.Text = Lang.T("btn.update");
+            _btnUpdate.Font = new Font("Microsoft YaHei UI", 8.25F);
+            _btnUpdate.Location = new Point(95, 22);
+            _btnUpdate.Size = new Size(Lang.IsEn ? 96 : 84, 22);
+            _btnUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            _btnUpdate.Click += delegate { RunUpdateCheck(); };
+
+            _lblVersion = new Label();
+            _lblVersion.Text = "v" + Updater.DisplayVersion();
+            _lblVersion.Font = new Font("Microsoft YaHei UI", 8.25F);
+            _lblVersion.ForeColor = SystemColors.GrayText;
+            _lblVersion.AutoSize = true;
+            _lblVersion.Location = new Point(Lang.IsEn ? 198 : 186, 26);
+            _lblVersion.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+
             bottom.Controls.Add(_btnSave);
             bottom.Controls.Add(_btnApplyNow);
             bottom.Controls.Add(_btnLang);
             bottom.Controls.Add(_btnUninstall);
+            bottom.Controls.Add(_btnUpdate);
+            bottom.Controls.Add(_lblVersion);
 
             _flow = new FlowLayoutPanel();
             _flow.Dock = DockStyle.Fill;
@@ -290,6 +312,10 @@ namespace MultiWallCycle
             _btnApplyNow.Text = Lang.T("btn.applynow");
             _btnLang.Text = Lang.T("btn.lang");
             _btnUninstall.Text = Lang.T("btn.uninstall");
+            _btnUpdate.Text = Lang.T("btn.update");
+            _btnUpdate.Size = new Size(Lang.IsEn ? 96 : 84, 22);
+            _lblVersion.Text = "v" + Updater.DisplayVersion();
+            _lblVersion.Location = new Point(Lang.IsEn ? 198 : 186, 26);
 
             BuildTray();      // 内部会先释放旧图标与旧菜单
             BuildCards();
@@ -304,6 +330,25 @@ namespace MultiWallCycle
         private void ShowAbout()
         {
             AboutDialog.Show(this);
+            // v2.5 正式版 ③：点「关于」顺带静默检查更新——无更新、连不上都不打扰，只有发现新版才弹提示。
+            // 注意放在 Show 之后：关于窗是模态的，若在它还没关掉时弹提示，提示框会被压在模态窗后面。
+            Updater.CheckAsync(this, true);
+        }
+
+        /// <summary>
+        /// v2.5 正式版 ③：左下「检查更新」。查询期间按钮置灰并显示"检查中…"，
+        /// 免得用户以为没反应连点（GitHub 走不通时最坏要等十几秒，全程在后台线程）。
+        /// </summary>
+        private void RunUpdateCheck()
+        {
+            if (!_btnUpdate.Enabled) { return; }
+            _btnUpdate.Enabled = false;
+            _btnUpdate.Text = Lang.T("btn.updating");
+            Updater.CheckAsync(this, false, delegate
+            {
+                _btnUpdate.Text = Lang.T("btn.update");
+                _btnUpdate.Enabled = true;
+            });
         }
 
         // ---------------- 卡片 ----------------
@@ -323,6 +368,9 @@ namespace MultiWallCycle
             public Button CaptionBtn;     // v1.1.2：文字描述设置按钮（替代原勾选框）
             public bool ShowCaptionDraft; // v1.1.2：该屏"显示文字描述"草稿
             public CheckBox FollowBox;    // v2.0：跟随主显示器（显示器 1 为 null，不显示该选项）
+            public CheckBox ToneBox;      // v2.5：色调尽量与主屏协调（显示器 1 为 null）
+            /// <summary>v2.5：勾选色调协调期间被冻结的本屏原「更换间隔」，取消勾选时还原（0=无冻结值）。</summary>
+            public int IntervalBackup;
         }
 
         private void BuildCards()
@@ -341,6 +389,7 @@ namespace MultiWallCycle
             {
                 CreateCard(i, _engine.Monitors[i]);
             }
+            SyncToneIntervalLocks();   // v2.5：重建后按勾选状态重新锁定副屏间隔
         }
 
         private void CreateCard(int index, MonitorRuntime rt)
@@ -512,6 +561,54 @@ namespace MultiWallCycle
             // v1.1.2 原联动（仅勾必应且无本地文件夹 → 间隔强制 1440）已在 v2.2 取消：
             // 必应在"最近 8 天"里按用户设定的间隔轮换，间隔不再被程序改写。
 
+            // v2.5（测试版特性）：色调尽量与主屏协调（仅显示器 2 及以后）
+            // v2.5 第二轮：按用户标注挪进卡片右侧的空白区（x≈294~438，y≈104~142，即在「更换间隔」与
+            // 「适配方式」右侧、不压任何既有控件），文案改为「色调尽量与主屏协调」。
+            // 文案较长，9pt 下一行放不下（约 163px > 可用 124px），这里按字数折成两行，
+            // 用小方框 + 独立 Label 实现（Label 才能可靠换行），点 Label 等同点方框。
+            CheckBox toneBox = null;
+            Label toneLbl = null;
+            if (index >= 1)
+            {
+                toneBox = new CheckBox();
+                toneBox.Text = string.Empty;
+                toneBox.Checked = rt.FollowTone;
+                toneBox.Location = new Point(294, 116);
+                toneBox.Size = new Size(17, 17);
+                toneBox.AccessibleName = Lang.T("card.tone");
+
+                string toneText = Lang.T("card.tone");
+                int half = (toneText.Length + 1) / 2;
+                // 实测：9pt/10pt 中文在 124px 内量出的宽度贴着边界，MeasureText 的结果会"刚好下得去"，
+                // 真渲染却贴着边缘。中文一律按字数折两行（每行 ≤5 字，约 60px，怎么缩放都不会被吃字）；
+                // 英文短句一行放得下，保持单行。
+                bool twoLines = !Lang.IsEn || TextRenderer.MeasureText(toneText, box.Font).Width > 118;
+                toneLbl = new Label();
+                toneLbl.Text = twoLines
+                    ? (toneText.Substring(0, half) + "\n" + toneText.Substring(half))
+                    : toneText;
+                toneLbl.Location = new Point(313, twoLines ? 104 : 115);
+                toneLbl.Size = new Size(124, twoLines ? 38 : 20);
+                toneLbl.AutoSize = false;
+                toneLbl.TextAlign = ContentAlignment.MiddleLeft;
+                toneLbl.Cursor = Cursors.Hand;
+                toneLbl.Click += delegate { toneBox.Checked = !toneBox.Checked; };
+                if (_tip == null) { _tip = new ToolTip(); }
+                _tip.SetToolTip(toneBox, Lang.T("card.tone.tip"));
+                _tip.SetToolTip(toneLbl, Lang.T("card.tone.tip"));
+                // ② 勾选后本屏「更换间隔」强制跟随主屏并锁灰；取消勾选恢复原值。
+                // v2.5 正式版：首次勾选时弹一次说明（正文＝悬停提示的完整说法），只提示不改任何设置。
+                toneBox.CheckedChanged += delegate
+                {
+                    SyncToneIntervalLocks();
+                    if (toneBox.Checked)
+                    {
+                        MessageBox.Show(this, Lang.T("msg.tone.notice"), Lang.T("card.tone"),
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                };
+            }
+
             box.Controls.Add(titleLbl);
             box.Controls.Add(pathLbl);
             box.Controls.Add(folderLbl);
@@ -530,6 +627,10 @@ namespace MultiWallCycle
             box.Controls.Add(bingBox);
             box.Controls.Add(bingLink);
             box.Controls.Add(capBtn);
+            if (toneBox != null) { box.Controls.Add(toneBox); }
+            if (toneLbl != null) { box.Controls.Add(toneLbl); }
+            // 主屏的间隔一变，所有勾了色调协调的屏立刻跟着变（数值 + 调度都跟）
+            if (index == 0) { num.ValueChanged += delegate { SyncToneIntervalLocks(); }; }
 
             MonitorCard card = new MonitorCard();
             card.Box = box;
@@ -545,6 +646,8 @@ namespace MultiWallCycle
             card.CaptionBtn = capBtn;
             card.ShowCaptionDraft = rt.ShowCaption;
             card.FollowBox = followBox;
+            card.ToneBox = toneBox;
+            card.IntervalBackup = rt.IntervalBackup;   // v2.5：冻结的本屏原间隔
 
             // v2.0：勾选「跟随主显示器」后，本屏壁纸设置项一律禁用，并填入主显示器（显示器 1）的
             // 当前值，让用户直观看到"跟随的是什么"；取消勾选则恢复可自行设置。
@@ -566,12 +669,17 @@ namespace MultiWallCycle
                     folderBox.Enabled = !follow;
                     browseBtn.Enabled = !follow;
                     noLocalBtn.Enabled = !follow;
-                    num.Enabled = !follow;
+                    // v2.5：间隔的可编辑性交给 SyncToneIntervalLocks 统一判定
+                    //（跟随主屏 = 不可改；勾了「色调尽量与主屏协调」也 = 不可改）
                     modeBox.Enabled = !follow;
                     fitBox.Enabled = !follow;
                     bingBox.Enabled = !follow;
                     bingLink.Enabled = !follow;   // v2.2：跟随主显示器时预览链接同样不参与本屏设置
                     capBtn.Enabled = !follow;
+                    // v2.5：跟随主屏时"色调协调"没有意义（同一张图），一并禁用
+                    if (toneBox != null) { toneBox.Enabled = !follow; }
+                    if (toneLbl != null) { toneLbl.Enabled = !follow; }
+                    SyncToneIntervalLocks();
                 };
                 followBox.CheckedChanged += delegate { applyFollow(followBox.Checked); };
                 applyFollow(followBox.Checked);   // 载入配置后的初始状态也执行一次
@@ -657,6 +765,49 @@ namespace MultiWallCycle
         //  4. 右上角 ×：关闭窗口退托盘，同时丢弃未保存草稿、恢复上一次生效配置；
         //  5. 托盘右键「退出」：彻底退出程序。
 
+        /// <summary>
+        /// v2.5：按「跟随主显示器 / 色调尽量与主屏协调」的勾选状态，统一决定各副屏「更换间隔」的可编辑性：
+        /// ① 跟随主显示器 → 整行锁定（沿用 v2.0 行为，值已由 follow 同步成主屏值）；
+        /// ② 勾了色调协调 → 值强制等于主屏间隔并锁灰，原值存进 IntervalBackup；
+        /// ③ 取消勾选 → 解锁并还原 IntervalBackup（跨重启也记得住，因为备份随配置保存）。
+        /// </summary>
+        private void SyncToneIntervalLocks()
+        {
+            if (_cards.Count == 0) { return; }
+            MonitorCard mainCard = _cards[0];
+            if (mainCard == null || mainCard.IntervalBox == null) { return; }
+            int mainVal = (int)mainCard.IntervalBox.Value;
+            for (int i = 1; i < _cards.Count; i++)
+            {
+                MonitorCard c = _cards[i];
+                if (c == null || c.IntervalBox == null) { continue; }
+                bool follow = (c.FollowBox != null) && c.FollowBox.Checked;
+                bool tone = (c.ToneBox != null) && c.ToneBox.Checked;
+                if (follow)
+                {
+                    c.IntervalBox.Enabled = false;
+                    continue;
+                }
+                if (tone)
+                {
+                    if (c.IntervalBackup <= 0) { c.IntervalBackup = (int)c.IntervalBox.Value; }
+                    int v = Math.Min(1440, Math.Max(1, mainVal));
+                    if ((int)c.IntervalBox.Value != v) { c.IntervalBox.Value = v; }
+                    c.IntervalBox.Enabled = false;
+                }
+                else
+                {
+                    c.IntervalBox.Enabled = true;
+                    if (c.IntervalBackup > 0)
+                    {
+                        int v2 = Math.Min(1440, Math.Max(1, c.IntervalBackup));
+                        if ((int)c.IntervalBox.Value != v2) { c.IntervalBox.Value = v2; }
+                        c.IntervalBackup = 0;   // 还原后清空，避免下次勾选时又拿旧备份覆盖
+                    }
+                }
+            }
+        }
+
         /// <summary>把单屏界面草稿写入对应运行时（不重建整表，v1.1.0 #2）。</summary>
         private void ApplyCardDraft(int idx)
         {
@@ -677,6 +828,14 @@ namespace MultiWallCycle
             // v2.0：跟随主显示器 —— 本屏壁纸设置一律取主显示器（显示器 1）的当前值。
             // 界面上这些控件在勾选后已禁用，此处再兜一次底，保证"立即更换"预览也一致。
             rt.FollowMain = (card.FollowBox != null) && card.FollowBox.Checked;
+            // v2.5：色调协调（跟随主屏时无意义，运行时也按 false 处理，避免语义打架）
+            rt.FollowTone = !rt.FollowMain && (card.ToneBox != null) && card.ToneBox.Checked;
+            rt.IntervalBackup = card.IntervalBackup;   // v2.5：冻结的本屏原间隔随配置走
+            if (rt.FollowTone && idx > 0 && _engine.Monitors.Count > 0)
+            {
+                // ② 勾了色调协调 → 本屏间隔强制与主屏一致（界面上数值已锁灰，这里再兜一次底）
+                rt.IntervalMinutes = _engine.Monitors[0].IntervalMinutes;
+            }
             if (rt.FollowMain && idx > 0 && _engine.Monitors.Count > 0)
             {
                 MonitorRuntime main = _engine.Monitors[0];
@@ -777,6 +936,15 @@ namespace MultiWallCycle
                     follow = _engine.Monitors[i].FollowMain;
                 }
                 mc.FollowMain = follow;
+                // v2.5：色调协调（显示器 1 无此选项，存 false）
+                bool tone = (card.ToneBox != null) && card.ToneBox.Checked;
+                if (card.ToneBox == null && i < _engine.Monitors.Count)
+                {
+                    tone = _engine.Monitors[i].FollowTone;
+                }
+                // 用户的勾选照存；运行时是否生效由「跟随主显示器」优先判定（互斥不影响下次取消跟随后的保留）
+                mc.FollowTone = tone;
+                mc.IntervalBackup = card.IntervalBackup;   // v2.5：冻结的本屏原间隔
                 c.Caption = _captionStyle;   // v1.1.2：文字样式全局一份随配置保存
                 // v2.2：间隔始终按用户设定（取消"仅勾必应→强制 1440"）
                 mc.IntervalMinutes = (int)card.IntervalBox.Value;
@@ -875,6 +1043,9 @@ namespace MultiWallCycle
                 if (card.ShowCaptionDraft != rt.ShowCaption) { return true; }
                 bool follow = (card.FollowBox != null) && card.FollowBox.Checked;
                 if (follow != rt.FollowMain) { return true; }
+                // v2.5：色调协调勾选也算未保存改动（勾了「跟随主屏」时该选项不生效，不参与比较）
+                bool tone = (card.ToneBox != null) && card.ToneBox.Checked && !follow;
+                if (tone != rt.FollowTone) { return true; }
             }
             return false;
         }
